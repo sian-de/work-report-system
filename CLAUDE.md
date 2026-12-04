@@ -83,6 +83,9 @@ work-report-system/
 ## 前台 report.html 功能
 - 到達/離開/隨車上下車 4 種回報類型（2×2 按鈕）
 - GPS 定位（maximumAge: 0 強制即時，不用快取）
+- **定位權限門檻**：權限被拒（error.code === 1）→ 擋住送出與「一鍵記錄離開」，顯示 iOS/Android 開啟步驟與重試鈕；權限已開但收不到訊號（code 2/3，室內/地下室）→ **仍可回報**，記為無 GPS。
+  - 自訂 20 秒看門狗：規格上 `timeout` 只從權限允許後才起算，權限詢問未回答時兩個 callback 都不觸發會永遠卡在「正在取得定位中...」。逾時後以 `navigator.permissions.query` 判斷：`denied`/`prompt` → 擋；`granted` 或無法判斷（如舊版 Safari）→ 不擋，避免誤鎖現場人員。
+  - 此門檻僅在前端（伺服器無法得知瀏覽器權限狀態）。
 - 頁首顯示今日回報筆數
 - 底部導航：回報 / 同事位置 / 我的紀錄
 - 同事位置地圖（Leaflet，golden-angle 偏移防重疊，顯示姓名+類型+時間）

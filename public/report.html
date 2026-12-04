@@ -158,6 +158,13 @@
     .gps-map { height: 190px; border-radius: 10px; margin-top: 10px; display: none; z-index: 1; }
     .gps-map.show { display: block; }
     .gps-hint { font-size: 12px; color: #888; margin-top: 8px; text-align: center; line-height: 1.5; }
+    /* 定位權限未開啟時的說明面板（甲案：權限必須開啟才能回報）*/
+    .gps-denied { margin-top: 10px; padding: 12px; border-radius: 10px; background: #fff3f3; border: 1px solid #ffcdd2; border-left: 4px solid #e53935; }
+    .gps-denied .gd-title { font-size: 14px; font-weight: 700; color: #c62828; margin-bottom: 6px; }
+    .gps-denied .gd-steps { font-size: 13px; color: #555; line-height: 1.7; }
+    .gps-denied .gd-steps b { color: #333; }
+    .gps-denied .gd-retry { margin-top: 10px; width: 100%; background: #06c755; color: #fff; border: none; border-radius: 8px; padding: 11px; font-size: 14px; font-weight: 600; cursor: pointer; -webkit-appearance: none; }
+    .gps-denied .gd-retry:active { transform: scale(0.99); }
 
     .input-group {
       background: white;
@@ -923,6 +930,10 @@
       .gps-toggle { background: #0f3460; color: #cdd9e5; border-color: #1a3a5c; }
       .gps-coords { color: #777; }
       .gps-hint { color: #888; }
+      .gps-denied { background: #3a1212; border-color: #5a1f1f; }
+      .gps-denied .gd-title { color: #ef9a9a; }
+      .gps-denied .gd-steps { color: #c8c8c8; }
+      .gps-denied .gd-steps b { color: #e0e0e0; }
       .tab-switch-bar { background: #0f3460; }
       .tab-sw { color: #888; }
       .tab-sw.active { background: #16213e; color: #e0e0e0; }
@@ -1204,6 +1215,12 @@
         <button type="button" class="gps-toggle" id="gps-map-toggle" onclick="toggleGpsMap()">🗺️ 展開地圖確認位置</button>
         <div id="gps-map" class="gps-map"></div>
         <div class="gps-hint" id="gps-hint" style="display:none">請確認地圖上的位置是否正確；若不準或過舊，請點「🔄 重新定位」。</div>
+        <!-- 定位權限未開啟：擋住回報並顯示開啟步驟 -->
+        <div class="gps-denied" id="gps-denied" style="display:none">
+          <div class="gd-title" id="gd-title">⚠️ 需要開啟定位權限才能回報</div>
+          <div class="gd-steps" id="gd-steps"></div>
+          <button type="button" class="gd-retry" onclick="getGPS()">我已開啟，重新偵測定位</button>
+        </div>
       </div>
 
       <div class="input-group">
@@ -1473,6 +1490,8 @@
     }
 
     let gpsLat = null, gpsLng = null, selectedType = '';
+    let gpsPermissionBlocked = false; // 定位權限未開啟 → 不可回報（甲案）
+    let gpsWatchdog = null;           // 權限詢問未回答時的收尾計時器
     let gpsMap = null, gpsMarker = null, gpsCircle = null;
     let gpsAt = null, gpsAccuracy = null, gpsMapShown = false;
     let authToken = localStorage.getItem('authToken') || '';
@@ -1560,7 +1579,7 @@
     // 送出鈕「就緒/未就緒」視覺（仍可點擊，點下會即時顯示缺漏，不再用 alert）
     function updateSubmitReady() {
       const btn = document.getElementById('submit-btn');
-      if (btn) btn.classList.toggle('not-ready', !validateReport(false));
+      if (btn) btn.classList.toggle('not-ready', gpsPermissionBlocked || !validateReport(false));
     }
 
     // 欄位輸入時：有內容即清除該欄錯誤、更新就緒狀態
@@ -1789,6 +1808,9 @@
         el.querySelector('.lr-text').innerHTML =
           `你在「<b>${escHtml(lastTodayReport.location || '某地點')}</b>」還沒記錄離開（${escHtml(ago)}到達）。離開現場時記得補登。`;
         el.style.display = '';
+        // 提醒可能在定位判斷之後才出現，這裡同步一次按鈕狀態
+        const lBtn = el.querySelector('.lr-btn-leave');
+        if (lBtn && !lBtn.textContent.includes('送出中')) lBtn.disabled = gpsPermissionBlocked;
       } else {
         el.style.display = 'none';
       }
@@ -1800,8 +1822,16 @@
       if (el) el.style.display = 'none';
     }
 
+    // 定位權限未開啟時的共用提示：捲到說明面板並提示
+    function gpsBlockedNotice() {
+      toast('請先開啟定位權限才能回報', 'error');
+      const panel = document.getElementById('gps-denied');
+      if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
     // 一鍵記錄離開：用目前 GPS 直接送出一筆「離開」（離開只需 GPS）
     async function quickLogLeave() {
+      if (gpsPermissionBlocked) return gpsBlockedNotice();
       const btn = document.querySelector('#leave-reminder .lr-btn-leave');
       if (btn) { btn.disabled = true; btn.textContent = '送出中...'; }
       try {
@@ -1860,6 +1890,57 @@
       setTimeout(() => gpsMap.invalidateSize(), 200);
     }
 
+    // 依裝置給出對應的「開啟定位權限」步驟
+    function gpsEnableSteps() {
+      const ua = navigator.userAgent || '';
+      const isIOS = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+      if (isIOS) {
+        return '請依下列步驟開啟：<br>'
+          + '1. 開啟 <b>設定</b> → <b>隱私權與安全性</b> → <b>定位服務</b>，確認已開啟。<br>'
+          + '2. 回到 <b>設定</b> → 往下找到 <b>Safari</b>（或你使用的瀏覽器）→ <b>位置</b> → 選 <b>詢問</b> 或 <b>允許</b>。<br>'
+          + '3. 回到本頁，按下方「我已開啟，重新偵測定位」。若仍不行，請關掉瀏覽器分頁後重新進入。';
+      }
+      if (/Android/.test(ua)) {
+        return '請依下列步驟開啟：<br>'
+          + '1. 點網址列左邊的 <b>鎖頭或⚙圖示</b> → <b>權限</b>／<b>網站設定</b> → <b>位置</b> → 選 <b>允許</b>。<br>'
+          + '2. 確認手機 <b>設定</b> → <b>位置</b>（定位服務）已開啟。<br>'
+          + '3. 回到本頁，按下方「我已開啟，重新偵測定位」。';
+      }
+      return '請依下列步驟開啟：<br>'
+        + '1. 點網址列左邊的 <b>鎖頭或⚙圖示</b> → 找到 <b>位置</b> → 改為 <b>允許</b>。<br>'
+        + '2. 重新載入本頁，或按下方「我已開啟，重新偵測定位」。';
+    }
+
+    // 查詢瀏覽器的定位權限狀態；不支援或查詢失敗時回傳 null（代表無法判斷）
+    async function gpsPermissionState() {
+      try {
+        if (!navigator.permissions || !navigator.permissions.query) return null;
+        const st = await navigator.permissions.query({ name: 'geolocation' });
+        return st && st.state ? st.state : null;
+      } catch (e) { return null; }
+    }
+
+    // 顯示/隱藏「需開啟定位權限」面板，並同步送出鈕的可用狀態
+    function setGpsBlocked(blocked, title) {
+      gpsPermissionBlocked = !!blocked;
+      const panel = document.getElementById('gps-denied');
+      if (panel) {
+        panel.style.display = blocked ? '' : 'none';
+        if (blocked) {
+          document.getElementById('gd-title').textContent = title || '⚠️ 需要開啟定位權限才能回報';
+          document.getElementById('gd-steps').innerHTML = gpsEnableSteps();
+        }
+      }
+      const sBtn = document.getElementById('submit-btn');
+      if (sBtn) {
+        sBtn.disabled = !!blocked;
+        sBtn.textContent = blocked ? '需開啟定位權限' : '送出回報';
+      }
+      const lBtn = document.querySelector('#leave-reminder .lr-btn-leave');
+      if (lBtn && !lBtn.textContent.includes('送出中')) lBtn.disabled = !!blocked;
+      updateSubmitReady();
+    }
+
     function getGPS() {
       const statusEl = document.getElementById('gps-status');
       const coordsEl = document.getElementById('gps-coords');
@@ -1868,6 +1949,7 @@
       statusEl.className = 'gps-status gps-loading';
       coordsEl.textContent = '';
       gpsLat = null; gpsLng = null;
+      setGpsBlocked(false);
       if (btn) { btn.disabled = true; }
 
       if (!navigator.geolocation) {
@@ -1876,8 +1958,38 @@
         if (btn) btn.disabled = false;
         return;
       }
+
+      // 看門狗：規格上 timeout 只從「權限被允許後」才開始計時，權限詢問視窗沒被回答時
+      // 兩個 callback 都不會觸發，畫面會永遠卡在「正在取得定位中...」。這裡自己收尾。
+      let settled = false;
+      if (gpsWatchdog) clearTimeout(gpsWatchdog);
+      gpsWatchdog = setTimeout(async () => {
+        if (settled) return;
+        if (btn) btn.disabled = false;
+        const state = await gpsPermissionState();
+        if (state === 'denied') {
+          statusEl.textContent = '⚠️ 定位權限被拒絕，無法回報';
+          statusEl.className = 'gps-status gps-error';
+          coordsEl.textContent = '';
+          setGpsBlocked(true);
+        } else if (state === 'prompt') {
+          // 權限尚未允許 → 依甲案擋住回報，並請使用者回答權限詢問視窗
+          statusEl.textContent = '⚠️ 尚未允許定位權限';
+          statusEl.className = 'gps-status gps-error';
+          coordsEl.textContent = '';
+          setGpsBlocked(true, '⚠️ 請在權限詢問視窗按「允許」');
+        } else {
+          // 權限已開或無法判斷（例如瀏覽器不支援權限查詢）→ 不擋，避免室內收不到訊號的人無法回報
+          statusEl.textContent = '⚠️ 定位較慢或收不到訊號（仍可回報）';
+          statusEl.className = 'gps-status gps-error';
+          coordsEl.textContent = '將不會記錄 GPS 座標，建議移到空曠處後重新定位';
+        }
+      }, 20000);
+
       navigator.geolocation.getCurrentPosition(
         (pos) => {
+          settled = true;
+          if (gpsWatchdog) { clearTimeout(gpsWatchdog); gpsWatchdog = null; }
           gpsLat = pos.coords.latitude;
           gpsLng = pos.coords.longitude;
           gpsAccuracy = pos.coords.accuracy;
@@ -1892,14 +2004,27 @@
             : '請確認地圖上的位置是否正確；若不準或過舊，點「🔄 重新定位」。';
           // 地圖預設收合，僅在展開時才繪製（低階手機更省）
           if (gpsMapShown) renderGpsMap(gpsLat, gpsLng, pos.coords.accuracy);
+          setGpsBlocked(false);
           if (btn) btn.disabled = false;
         },
-        () => {
+        (err) => {
+          settled = true;
+          if (gpsWatchdog) { clearTimeout(gpsWatchdog); gpsWatchdog = null; }
           gpsAt = null; gpsAccuracy = null;
-          statusEl.textContent = '⚠️ 無法取得 GPS（不影響回報）';
-          statusEl.className = 'gps-status gps-error';
-          coordsEl.textContent = '將不會記錄 GPS 座標';
           if (btn) btn.disabled = false;
+          // code 1 = PERMISSION_DENIED：使用者／系統拒絕權限 → 擋住回報並給開啟步驟
+          if (err && err.code === 1) {
+            statusEl.textContent = '⚠️ 定位權限被拒絕，無法回報';
+            statusEl.className = 'gps-status gps-error';
+            coordsEl.textContent = '';
+            setGpsBlocked(true);
+            return;
+          }
+          // code 2 = 取得位置失敗、code 3 = 逾時：權限正常但收不到訊號（室內、地下室）→ 仍可回報
+          statusEl.textContent = '⚠️ 無法取得 GPS（仍可回報）';
+          statusEl.className = 'gps-status gps-error';
+          coordsEl.textContent = '將不會記錄 GPS 座標，建議移到空曠處後重新定位';
+          setGpsBlocked(false);
         },
         { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
       );
@@ -1940,6 +2065,7 @@
 
     // ====== 送出回報 ======
     async function submitReport() {
+      if (gpsPermissionBlocked) return gpsBlockedNotice();
       if (!validateReport(true)) return; // 缺漏處即時標紅並捲動，不再用 alert
       const location = document.getElementById('input-location').value.trim();
       const task = document.getElementById('input-task').value.trim();
